@@ -1,0 +1,7 @@
+node_modules
+dist
+public/occt/occt-import-js.*
+public/occt/license.*
+.DS_Store
+public/fonts/
+.claude/

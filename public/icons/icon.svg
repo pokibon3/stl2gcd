@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#1e3a8a"/>
+  <rect x="64" y="72" width="384" height="368" rx="18" fill="#ffffff"/>
+  <!-- iso box line drawing -->
+  <g fill="none" stroke="#1e3a8a" stroke-width="14" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M128 224 L224 176 L336 224 L240 272 Z"/>
+    <path d="M128 224 L128 336 L240 384 L240 272"/>
+    <path d="M240 384 L336 336 L336 224"/>
+  </g>
+  <!-- pen -->
+  <g transform="translate(336 336) rotate(-40)">
+    <rect x="-18" y="-190" width="36" height="150" rx="8" fill="#ef4444"/>
+    <path d="M-18 -40 L18 -40 L0 0 Z" fill="#334155"/>
+  </g>
+</svg>

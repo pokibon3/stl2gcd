@@ -1,0 +1,28 @@
+{
+  "name": "stl2gcd — 3Dモデルからペンプロッタ用G-code",
+  "short_name": "stl2gcd",
+  "description": "STL / STEP からペンプロッタ用の G-code を作り、プロッタへ送ります",
+  "lang": "ja",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#1e3a8a",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ],
+  "file_handlers": [
+    {
+      "action": "./",
+      "accept": {
+        "model/stl": [".stl"],
+        "model/step": [".step", ".stp"],
+        "model/iges": [".iges", ".igs"],
+        "model/obj": [".obj"]
+      }
+    }
+  ]
+}

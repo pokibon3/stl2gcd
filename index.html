@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>stl2gcd — 3Dモデルからペンプロッタ用G-code</title>
+  <link rel="stylesheet" href="/src/style.css" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="theme-color" content="#1e3a8a" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
+</head>
+<body>
+<div id="app">
+  <aside id="side">
+    <header>
+      <h1>stl2gcd</h1>
+      <span class="sub">STL/STEP → G-code <span id="appVersion" class="ver"></span></span>
+      <span class="hbtns"><button id="installApp" class="primary" hidden title="この PC にアプリとしてインストール">インストール</button><button id="openAll" title="すべて開く">＋</button><button id="closeAll" title="詳細をたたむ">－</button></span>
+      <div id="actions">
+        <div class="btns">
+          <button id="printBtn" class="primary" data-show-p="connection!=none">印刷</button>
+          <button id="download">保存</button>
+          <button id="mUpload" data-show-p="connection=moonraker" title="プロッタへ送るだけで描きません">送信</button>
+        </div>
+        <div data-show-p="connection!=none">
+          <div id="jobCtl" class="btns" hidden>
+            <button id="cPause">一時停止</button><button id="cResume">再開</button><button id="cCancel">中止</button><button id="cEstop" class="danger">非常停止</button>
+          </div>
+          <div id="pstatus" class="info">—</div>
+        </div>
+        <div id="lastLog" class="lastlog"></div>
+      </div>
+    </header>
+
+    <details class="sec" data-sec="model" open>
+      <summary>1. モデル</summary>
+      <label id="drop" class="drop">
+        <input type="file" id="file" accept=".stl,.step,.stp,.iges,.igs,.obj,.brep" hidden />
+        <span>STL / STEP / IGES / OBJ をドロップ<br /><small>またはクリックして選択</small></span>
+      </label>
+      <div id="modelInfo" class="info">未読み込み</div>
+      <div class="row"><label>タイトル</label><textarea data-s="titleText" data-stage="layout" rows="2" placeholder="空なら描きません（漢字・複数行可）" class="title"></textarea></div>
+      <div class="row"><label>文字の位置</label>
+        <select data-s="titlePlace" data-stage="layout">
+          <option value="top-left">左上</option><option value="top-center">中央上</option><option value="top-right">右上</option>
+          <option value="bottom-left">左下</option><option value="bottom-center">中央下</option><option value="bottom-right">右下</option>
+        </select>
+      </div>
+      <div class="row"><label>文字の高さ (mm)</label><input type="number" data-s="titleSize" data-range="0.5,30" data-stage="layout" min="0.5" step="0.5" /></div>
+      <details class="sub" data-sec="titleDetail">
+        <summary>タイトルの詳細</summary>
+        <div class="row"><label>行の間隔（文字の高さの倍）</label><input type="number" data-s="titleLineSpacing" data-range="0.8,3" data-stage="layout" min="0.8" step="0.1" /></div>
+        <div class="row"><label>絵との間隔 (mm)</label><input type="number" data-s="titleGap" data-range="0,20" data-stage="layout" min="0" step="0.5" /></div>
+        <div class="row"><label>太字 (mm, 0 = なし)</label><input type="number" data-s="titleBold" data-stage="layout" min="0" max="1" step="0.05" /></div>
+        <div class="note">英数字: Hershey Sans（OFL）／かな・漢字: KanjiVG（CC BY-SA 3.0）</div>
+      </details>
+    </details>
+
+    <details class="sec" data-sec="output" open>
+      <summary>2. 出力</summary>
+      <div class="row"><label>機種</label><select id="profileSel"></select></div>
+      <div class="row"><label>ファイル名</label><input type="text" id="outName" /></div>
+      <div class="row"><label>送り先</label>
+        <select data-p="connection"><option value="moonraker">Klipper / ESP32Klipper</option><option value="serial">USB シリアル (GRBL / Marlin)</option><option value="none">なし（ファイルのみ）</option></select>
+      </div>
+      <div data-show-p="connection=moonraker">
+        <div class="row"><label>アドレス</label><input type="text" data-p="host" placeholder="http://192.168.4.1" /></div>
+        <div class="row"><span></span><button id="mTest" class="primary">接続</button></div>
+        <label class="chk"><input type="checkbox" data-s="deleteAfter" /> 描き終わったら転送先からファイルを削除</label>
+      </div>
+      <div data-show-p="connection=serial">
+        <div class="row"><label>通信速度 (bps)</label><input type="number" data-p="baud" step="1" /></div>
+        <div class="row"><span></span><button id="sConnect" class="primary">接続</button></div>
+      </div>
+      <details class="sub" data-sec="control">
+        <summary>操作・ログ</summary>
+        <div class="btns small">
+          <button id="copyG">G-code をコピー</button><button id="showG">G-code を見る</button>
+        </div>
+        <div data-show-p="connection!=none">
+          <div class="btns small">
+            <button id="cHome">原点復帰</button><button id="cPenUp">ペン上げ</button><button id="cPenDown">ペン下げ</button><button id="cFrame" title="ペンを上げたまま描く範囲の四隅をなぞります">範囲をなぞる</button><button id="cMotorOff">モータ OFF</button>
+          </div>
+          <div class="row"><label>手入力</label><span class="pair"><input type="text" id="cmdLine" placeholder="例: G28 / M114" /><button id="cmdSend">送る</button></span></div>
+        </div>
+        <pre id="log"></pre>
+      </details>
+    </details>
+
+    <details class="sec" data-sec="lines">
+      <summary>3. 線の生成</summary>
+      <div class="row"><label>描き方</label>
+        <select data-s="mode" data-stage="lines"><option value="lines">線画（輪郭・稜線・等高線）</option><option value="opart">オプアート（平行線を高さでずらす）</option></select>
+      </div>
+      <div data-show="mode=opart">
+        <div class="row"><label>線の本数</label><input type="number" data-s="opLines" data-range="2,300" data-stage="lines" min="2" max="1000" step="1" /></div>
+        <div class="row"><label>変位量（線間隔の倍）</label><input type="number" data-s="opAmp" data-range="0,20" data-stage="lines" min="0" max="50" step="0.1" title="線どうしが重ならない範囲に自動で抑えます" /></div>
+        <div class="row"><label>滑らかさ（反復数）</label><input type="number" data-s="opSmooth" data-stage="lines" min="0" max="40" step="1" /></div>
+        <div class="row"><label>周りの余白 (%)</label><input type="number" data-s="opMargin" data-range="0,100" data-stage="lines" min="0" max="200" step="1" /></div>
+        <label class="chk"><input type="checkbox" data-s="opInvert" data-stage="lines" /> 高さを反転</label>
+      </div>
+      <div data-show="mode=lines">
+      <label class="chk"><input type="checkbox" data-s="silhouette" data-stage="lines" /> 輪郭（シルエット）</label>
+      <label class="chk"><input type="checkbox" data-s="creases" data-stage="lines" /> 稜線（角）</label>
+      <label class="chk"><input type="checkbox" data-s="boundary" data-stage="lines" /> 開いた縁（境界）</label>
+      <label class="chk"><input type="checkbox" data-s="contours" data-stage="lines" /> 格子ワイヤー／等高線（スライス）</label>
+      <label class="chk"><input type="checkbox" data-s="wireframe" data-stage="lines" /> ワイヤーフレーム（三角形メッシュの線）</label>
+      <label class="chk"><input type="checkbox" data-s="hidden" data-stage="lines" /> 隠線を消す</label>
+      <details class="sub" data-sec="linesDetail">
+        <summary>詳細</summary>
+        <div class="row"><label>隠線を消す線</label>
+          <span class="pair">
+            <label class="chk inline"><input type="checkbox" data-s="hiddenOutline" data-stage="lines" /> 輪郭・稜線</label>
+            <label class="chk inline"><input type="checkbox" data-s="hiddenContour" data-stage="lines" /> 等高線</label>
+            <label class="chk inline"><input type="checkbox" data-s="hiddenWire" data-stage="lines" /> ワイヤー</label>
+          </span>
+        </div>
+        <div class="row"><label>稜線とみなす角度 (°)</label><input type="number" data-s="creaseAngle" data-range="1,90" data-stage="lines" min="1" max="179" step="1" /></div>
+        <label class="chk"><input type="checkbox" data-s="useBrepEdges" data-stage="lines" /> STEP: CADの面の境界を使う</label>
+        <label class="chk"><input type="checkbox" data-s="tangentEdges" data-stage="lines" /> STEP: 接線エッジも描く</label>
+        <div class="row"><label>STEP の分割精度</label>
+          <select data-s="cadQuality" data-stage="reload">
+            <option value="2">粗い</option><option value="1">標準</option><option value="0.4">細かい</option><option value="0.15">とても細かい</option>
+          </select>
+        </div>
+        <div class="row"><label>ワイヤーの間引き (0〜100)</label><input type="number" data-s="wireReduce" data-stage="lines" min="0" max="100" step="5" title="頂点を粗い格子に寄せて三角形を減らします。0 なら元のメッシュのまま。大きいほど粗いポリゴン風" /></div>
+        <div class="row"><label>ワイヤーで省く平らさ (°)</label><input type="number" data-s="wireFlat" data-stage="lines" min="0" max="45" step="0.5" title="隣の三角形との角度がこれ未満の線（平らな面の対角線など）は描きません。0 なら全部" /></div>
+        <div class="row"><label>スライスの向き</label>
+          <select data-s="contourAxis" data-stage="lines"><option value="0">X</option><option value="1">Y</option><option value="2">Z</option><option value="01">X+Y 格子</option><option value="012">X+Y+Z</option></select>
+        </div>
+        <div class="row"><label>スライスの間隔 (mm)</label><input type="number" data-s="contourStep" data-stage="lines" min="0.01" max="5" step="0.1" data-range="0.2,5" /></div>
+        <div class="row"><label>スライスの本数（0 なら間隔で）</label><input type="number" data-s="contourCount" data-range="0,200" data-stage="lines" min="0" max="2000" step="1" title="モデルの高さを等分してこの本数だけ切ります" /></div>
+        <div class="row"><label>隠線の解像度</label>
+          <select data-s="resolution" data-stage="lines"><option value="1024">1024</option><option value="2048">2048</option><option value="4096">4096</option></select>
+        </div>
+        <div class="row"><label>隠線の許容値 (px)</label><input type="number" data-s="hiddenTol" data-range="0,10" data-stage="lines" min="0" step="0.5" /></div>
+      </details>
+      </div>
+    </details>
+
+    <details class="sec" data-sec="layout">
+      <summary>4. 配置</summary>
+      <div class="row"><label>大きさ</label>
+        <select data-s="fitMode" data-stage="layout"><option value="fit">描画範囲に合わせる</option><option value="scale">倍率を指定</option></select>
+      </div>
+      <div class="row" data-show="fitMode=fit"><label>余白 (mm)</label><input type="number" data-s="margin" data-range="0,30" data-stage="layout" min="0" step="0.5" /></div>
+      <div class="row" data-show="fitMode=scale"><label>倍率 (1 = 実寸)</label><input type="number" data-s="scale" data-range="0.05,10" data-stage="layout" min="0.001" step="0.1" /></div>
+      <div class="row"><label>回転 / 鏡像</label>
+        <span class="pair">
+          <select data-s="rotate" data-stage="layout"><option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select>
+          <label class="chk inline"><input type="checkbox" data-s="mirror" data-stage="layout" /> 反転</label>
+        </span>
+      </div>
+      <details class="sub" data-sec="layoutDetail">
+        <summary>詳細</summary>
+        <div class="row"><label>位置ずらし X (mm)</label><input type="number" data-s="offsetX" data-stage="layout" step="0.5" data-range="-50,50" /></div>
+        <div class="row"><label>位置ずらし Y (mm)</label><input type="number" data-s="offsetY" data-stage="layout" step="0.5" data-range="-50,50" /></div>
+        <div class="row"><label>線の簡略化 (mm)</label><input type="number" data-s="simplify" data-range="0,1" data-stage="layout" min="0" step="0.01" /></div>
+        <div class="row"><label>短い線を省く (mm)</label><input type="number" data-s="minLength" data-range="0,5" data-stage="layout" min="0" step="0.1" /></div>
+        <div class="row"><label>ペンを上げない距離 (mm)</label><input type="number" data-s="joinTol" data-range="0,2" data-stage="layout" min="0" step="0.05" /></div>
+        <label class="chk"><input type="checkbox" data-s="optimize" data-stage="layout" /> 描く順番を最適化（移動を短く）</label>
+      </details>
+    </details>
+
+    <details class="sec" data-sec="plotter">
+      <summary>5. ペンプロッタの設定</summary>
+      <div class="btns small">
+        <button id="pNew">複製</button><button id="pDel">削除</button><button id="pCfg">printer.cfg 読込</button><button id="pExport">書き出し</button><button id="pImport">読み込み</button><button id="pReset">初期値に戻す</button>
+        <input type="file" id="cfgFile" accept=".cfg,.txt" hidden /><input type="file" id="profFile" accept=".json" hidden />
+      </div>
+      <div class="row"><label>名前</label><input type="text" data-p="name" /></div>
+      <div class="row"><label>描画範囲 X × Y (mm)</label><span class="pair"><input type="number" data-p="width" min="1" step="0.5" /><input type="number" data-p="height" min="1" step="0.5" /></span></div>
+      <div class="row"><label>描画速度 (mm/min)</label><input type="number" data-p="drawSpeed" min="1" step="100" /></div>
+      <div class="row"><label>移動速度 (mm/min)</label><input type="number" data-p="travelSpeed" min="1" step="100" /></div>
+      <div class="row"><label>ペン下げ</label><textarea data-p="penDown" rows="1"></textarea></div>
+      <div class="row"><label>ペン上げ</label><textarea data-p="penUp" rows="1"></textarea></div>
+      <div class="label">開始 G-code <small>（ファイルの先頭にこのまま入ります）</small></div>
+      <textarea data-p="startGcode" rows="7" class="gcodebox" spellcheck="false" wrap="off"></textarea>
+      <div class="label">終了 G-code <small>（ファイルの最後にこのまま入ります）</small></div>
+      <textarea data-p="endGcode" rows="3" class="gcodebox" spellcheck="false" wrap="off"></textarea>
+      <details class="sub" data-sec="plotterDetail">
+        <summary>詳細</summary>
+        <div class="row"><label>範囲の原点 X / Y (mm)</label><span class="pair"><input type="number" data-p="originX" step="0.5" /><input type="number" data-p="originY" step="0.5" /></span></div>
+        <div class="row"><label>軸の向き</label><span class="pair"><label class="chk inline"><input type="checkbox" data-p="flipX" /> X反転</label><label class="chk inline"><input type="checkbox" data-p="flipY" /> Y反転</label></span></div>
+        <div class="row"><label>加速度 (mm/s²)</label><input type="number" data-p="accel" min="1" step="100" /></div>
+        <div class="row"><label>ペン上下後の待ち (ms)</label><input type="number" data-p="penDelay" min="0" step="10" /></div>
+        <div class="row"><label>小数点以下の桁</label><input type="number" data-p="decimals" min="0" max="5" step="1" /></div>
+      </details>
+    </details>
+    <footer>ESP32Klipper（Moonraker 互換 API）と pochitron2 の printer.cfg を参考にしています</footer>
+  </aside>
+
+  <main>
+    <div id="panes">
+      <div class="pane"><div class="paneTitle">3D モデル <small>ドラッグで回転（離すとその向きで描き直します）・ホイールで拡大</small></div><div id="view3d"></div>
+        <div class="views" id="views"><span class="vlabel">視点</span>
+          <button data-view="top">上</button><button data-view="bottom">下</button><button data-view="front">前</button><button data-view="back">後</button><button data-view="left">左</button><button data-view="right">右</button><button data-view="iso">等角</button><button data-view="oblique" title="水平 -35°・仰角 20°">斜め</button><button data-view="camera" title="3Dビューを回すとその向きで描きます">3Dビュー</button>
+          <span class="angles"><label>水平 <input type="number" id="azimuth" min="-180" max="180" step="1" />°</label><label>仰角 <input type="number" id="elevation" min="-90" max="90" step="1" />°</label></span>
+        </div></div>
+      <div class="pane"><div class="paneTitle">プロット プレビュー <small>ドラッグで移動・ホイールで拡大・ダブルクリックで全体</small>
+        <span class="right"><label class="inline">線の太さ <select data-s="previewLine" data-stage="preview"><option value="hair">極細</option><option value="1">細い</option><option value="2">太い</option><option value="pen">ペン幅どおり</option></select></label>
+        <label class="inline" data-show="previewLine=pen" title="プレビューに描くペンの太さ">ペン幅 <input type="number" data-s="penWidth" data-range="0.05,2" data-stage="preview" min="0.05" max="5" step="0.05" class="tiny" /> mm</label>
+        <label class="chk inline"><input type="checkbox" id="showTravel" checked /> 移動を表示</label></span></div>
+        <div id="view2d"><canvas id="canvas2d"></canvas><div id="busy" hidden><div class="spinner"></div><span id="busyMsg"></span></div></div>
+      </div>
+    </div>
+    <div id="bar">
+      <button id="play" title="描く順番を再生">▶</button>
+      <input type="range" id="sim" min="0" max="1000" value="1000" />
+      <span id="stats">—</span>
+    </div>
+    <div id="warn" hidden></div>
+  </main>
+</div>
+
+<dialog id="gDialog">
+  <div class="dlgHead"><b>G-code</b><button id="gClose">閉じる</button></div>
+  <textarea id="gText" readonly spellcheck="false"></textarea>
+</dialog>
+
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

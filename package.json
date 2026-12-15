@@ -1,0 +1,26 @@
+{
+  "name": "stl2gcd",
+  "private": true,
+  "version": "1.0.3",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "node test/run.ts",
+    "postinstall": "node scripts/copy-occt.mjs && node scripts/build-font.mjs",
+    "predev": "node scripts/copy-occt.mjs && node scripts/build-font.mjs",
+    "prebuild": "node scripts/copy-occt.mjs && node scripts/build-font.mjs",
+    "start": "vite preview --port 4173"
+  },
+  "dependencies": {
+    "occt-import-js": "^0.0.23",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@madcat/kanjivg": "^5.0.0",
+    "@types/three": "^0.187.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  }
+}
