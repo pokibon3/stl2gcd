@@ -3,6 +3,7 @@ import { layoutPaths, generateGcode, computeStats, polyLength, clipPolyline, typ
 import { PRESETS, profileFromPrinterCfg } from '../src/core/profiles.ts';
 import { readFileSync, existsSync } from 'node:fs';
 import { textPolylines, textBlock, needsKanji } from '../src/core/text.ts';
+import { imageToLines, IMAGE_DEFAULTS, rgbaToGray, type GrayImage } from '../src/core/image.ts';
 
 let fails = 0;
 const ok = (c: boolean, msg: string) => { console.log((c ? 'ok   ' : 'FAIL ') + msg); if (!c) fails++; };
@@ -145,5 +146,70 @@ const t1 = performance.now();
 r = generateLines(pm, { dir: [-1,1,-1], up: [0,0,1] }, { ...opts, resolution: 2048, contours: true, contourStep: 2 });
 const t2 = performance.now();
 ok(near(total(r.polylines.slice(0)), 0, 1e9), `sphere ${pm.triCount} tris: prepare ${(t1-t0).toFixed(0)}ms, lines ${(t2-t1).toFixed(0)}ms, ${r.polylines.length} polylines, silhouette ${r.counts.silhouette}`);
+
+// ---- image input
+{
+  // 200x100: left half white, right half black
+  const w = 200, h = 100, v = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) v[y * w + x] = x < 100 ? 1 : 0;
+  const img: GrayImage = { w, h, v };
+  const amp = (pl: Float64Array, x0: number, x1: number) => { let lo = Infinity, hi = -Infinity; for (let i = 0; i < pl.length; i += 2) if (pl[i] >= x0 && pl[i] <= x1) { lo = Math.min(lo, pl[i+1]); hi = Math.max(hi, pl[i+1]); } return hi - lo; };
+  let q = imageToLines(img, { ...IMAGE_DEFAULTS, method: 'squiggle', lines: 10, blur: 0 });
+  ok(q.polylines.length === 10, `squiggle: ${q.polylines.length} lines`);
+  ok(amp(q.polylines[3], 10, 90) < 0.01 && amp(q.polylines[3], 110, 190) > 5, `squiggle flat on white ${amp(q.polylines[3], 10, 90).toFixed(2)}, wavy on black ${amp(q.polylines[3], 110, 190).toFixed(2)}`);
+  q = imageToLines(img, { ...IMAGE_DEFAULTS, method: 'squiggle', lines: 10, blur: 0, skipWhite: true });
+  ok(q.polylines.every((pl) => pl.every((x, i) => i % 2 || x >= 99)), `skip white: pen only on the black half`);
+  q = imageToLines(img, { ...IMAGE_DEFAULTS, method: 'shift', lines: 10, blur: 0, amplitude: 0.5 });
+  ok(q.polylines.length === 10 && amp(q.polylines[4], 10, 190) > 4, `shift lines step up on black: ${amp(q.polylines[4], 10, 190).toFixed(2)}`);
+  q = imageToLines(img, { ...IMAGE_DEFAULTS, method: 'spiral', lines: 20, blur: 0 });
+  ok(q.polylines.length >= 1 && q.polylines.every((pl) => pl.every((c, i) => c >= -6 && c <= (i % 2 ? h : w) + 6)), `spiral: ${q.polylines.length} pieces inside the picture`);
+  q = imageToLines(img, { ...IMAGE_DEFAULTS, method: 'hatch', lines: 20, blur: 0, hatchLevels: 2, hatchAngle: 0 });
+  ok(q.polylines.length > 0 && q.polylines.every((pl) => pl.every((x, i) => i % 2 || x >= 98)), `hatch only on dark half: ${q.polylines.length} strokes`);
+  // grey 0.6 dark -> levels 1 (thr .33) and 2 (thr .67)? 0.6 < .67 -> only first layer
+  const g: GrayImage = { w: 100, h: 100, v: new Float32Array(100 * 100).fill(0.4) };
+  const h1 = imageToLines(g, { ...IMAGE_DEFAULTS, method: 'hatch', lines: 10, blur: 0, hatchLevels: 2, hatchAngle: 0 }).polylines.length;
+  const h2 = imageToLines({ ...g, v: new Float32Array(100 * 100).fill(0) }, { ...IMAGE_DEFAULTS, method: 'hatch', lines: 10, blur: 0, hatchLevels: 2, hatchAngle: 0 }).polylines.length;
+  ok(h1 > 0 && h2 > h1 * 1.6, `hatch layers: grey ${h1}, black ${h2}`);
+  const rgba = new Uint8ClampedArray([255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 0]);
+  const gi = rgbaToGray(rgba, 3, 1);
+  ok(near(gi.v[0], 1, 1e-6) && near(gi.v[1], 0, 1e-6) && near(gi.v[2], 1, 1e-6), 'rgba to gray (transparent = white)');
+}
+
+// ---- image stage 2: tracing
+{
+  // white 100x100 with a black disc r=30 at the centre
+  const w = 100, h = 100, v = new Float32Array(w * h).fill(1);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (Math.hypot(x + 0.5 - 50, y + 0.5 - 50) < 30) v[y * w + x] = 0;
+  const disc: GrayImage = { w, h, v };
+  let q = imageToLines(disc, { ...IMAGE_DEFAULTS, method: 'trace', blur: 0 });
+  const L = q.polylines.reduce((a, p) => a + polyLength(p), 0);
+  ok(q.polylines.length === 1 && near(L, 2 * Math.PI * 30, 3), `trace disc: ${q.polylines.length} loop, length ${L.toFixed(1)} ≈ ${(2*Math.PI*30).toFixed(1)}`);
+  // a speck is dropped by minSize
+  v[5 * w + 5] = 0;
+  q = imageToLines(disc, { ...IMAGE_DEFAULTS, method: 'trace', blur: 0, minSize: 3 });
+  ok(q.polylines.length === 1, `trace drops 1px speck (${q.polylines.length})`);
+  q = imageToLines(disc, { ...IMAGE_DEFAULTS, method: 'trace', blur: 0, minSize: 0 });
+  ok(q.polylines.length === 2, `trace keeps speck with minSize 0 (${q.polylines.length})`);
+  v[5 * w + 5] = 1;
+  // fill: hatch lines inside the disc only
+  q = imageToLines(disc, { ...IMAGE_DEFAULTS, method: 'trace', blur: 0, outline: false, fill: 'hatch', lines: 20, hatchAngle: 0 });
+  const inDisc = q.polylines.every((p) => { for (let i = 0; i < p.length; i += 2) if (Math.hypot(p[i] - 50, p[i+1] - 50) > 30.5) return false; return true; });
+  ok(q.polylines.length > 5 && inDisc, `trace fill: ${q.polylines.length} hatch lines inside the disc`);
+  const cross = imageToLines(disc, { ...IMAGE_DEFAULTS, method: 'trace', blur: 0, outline: false, fill: 'cross', lines: 20, hatchAngle: 0 }).polylines.length;
+  ok(near(cross, q.polylines.length * 2, 2), `cross fill doubles: ${cross}`);
+  // centre line of a thick stroke: a 6px-wide horizontal bar 20..80 -> one line ~60 long at y=50
+  const b = new Float32Array(w * h).fill(1);
+  for (let y = 47; y < 53; y++) for (let x = 20; x < 80; x++) b[y * w + x] = 0;
+  q = imageToLines({ w, h, v: b }, { ...IMAGE_DEFAULTS, method: 'centerline', blur: 0, smooth: 0 });
+  const cl = q.polylines.reduce((a, p) => a + polyLength(p), 0);
+  const ys = q.polylines.flatMap((p) => Array.from(p).filter((_, i) => i % 2));
+  ok(q.polylines.length === 1 && cl > 50 && cl < 62 && ys.every((y) => near(y, 50, 1.5)), `centerline bar: ${q.polylines.length} line, length ${cl.toFixed(1)}, y≈50`);
+  // ring -> one closed loop
+  const r = new Float32Array(w * h).fill(1);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const d = Math.hypot(x + 0.5 - 50, y + 0.5 - 50); if (d > 25 && d < 31) r[y * w + x] = 0; }
+  q = imageToLines({ w, h, v: r }, { ...IMAGE_DEFAULTS, method: 'centerline', blur: 0 });
+  const rl = q.polylines.reduce((a, p) => a + polyLength(p), 0);
+  ok(q.polylines.length === 1 && near(rl, 2 * Math.PI * 28, 8), `centerline ring: ${q.polylines.length} loop, length ${rl.toFixed(1)} ≈ ${(2*Math.PI*28).toFixed(1)}`);
+}
 console.log(fails ? `${fails} FAILED` : 'all passed');
 process.exit(fails ? 1 : 0);

@@ -104,3 +104,7 @@ input.tiny { width: 4.5em; }
 .paneTitle .slider { width: 140px; }
 .pane > .views .angles .slider { width: 160px; }
 .row > .slider { flex: 0 1 170px; min-width: 120px; width: auto; }
+body:not(.img-mode) .img-only { display: none !important; }
+body.img-mode .model-only, body.img-mode #view3d { display: none !important; }
+#imgView { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; background: #e5e7eb; padding: 12px; }
+#imgCanvas { max-width: 100%; max-height: 100%; object-fit: contain; image-rendering: auto; box-shadow: 0 1px 4px rgba(0,0,0,.2); background: #fff; }

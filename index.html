@@ -36,8 +36,8 @@
     <details class="sec" data-sec="model" open>
       <summary>1. モデル</summary>
       <label id="drop" class="drop">
-        <input type="file" id="file" accept=".stl,.step,.stp,.iges,.igs,.obj,.brep" hidden />
-        <span>STL / STEP / IGES / OBJ をドロップ<br /><small>またはクリックして選択</small></span>
+        <input type="file" id="file" accept=".stl,.step,.stp,.iges,.igs,.obj,.brep,.png,.jpg,.jpeg,.webp,.gif,.bmp,image/*" hidden />
+        <span>STL / STEP / IGES / OBJ / 画像 をドロップ<br /><small>またはクリックして選択</small></span>
       </label>
       <div id="modelInfo" class="info">未読み込み</div>
       <div class="row"><label>タイトル</label><textarea data-s="titleText" data-stage="layout" rows="2" placeholder="空なら描きません（漢字・複数行可）" class="title"></textarea></div>
@@ -90,6 +90,42 @@
 
     <details class="sec" data-sec="lines">
       <summary>3. 線の生成</summary>
+      <div class="img-only">
+        <div class="row"><label>描き方</label>
+          <select data-s="imgMethod" data-stage="image">
+            <option value="squiggle">波線（濃い所ほど大きく揺れる）</option>
+            <option value="shift">ずらし線（濃い所ほど持ち上がる）</option>
+            <option value="spiral">らせん（一筆書き）</option>
+            <option value="hatch">ハッチング（濃さで線を重ねる）</option>
+            <option value="trace">輪郭トレース（ロゴ・イラスト）</option>
+            <option value="centerline">中心線（手書きの線画）</option>
+          </select>
+        </div>
+        <div class="row" data-show="imgMethod=squiggle|shift|spiral|hatch|trace"><label data-show="imgMethod=squiggle|shift">線の本数</label><label data-show="imgMethod=spiral">巻き数</label><label data-show="imgMethod=hatch">線の本数（高さあたり）</label><label data-show="imgMethod=trace">塗りの線の本数（高さあたり）</label><input type="number" data-s="imgLines" data-stage="image" min="2" max="1000" step="1" data-range="5,250" /></div>
+        <div class="row" data-show="imgMethod=squiggle|spiral|shift"><label>振れ幅（線間隔の倍）</label><input type="number" data-s="imgAmp" data-stage="image" min="0" max="10" step="0.05" data-range="0,3" /></div>
+        <div class="row" data-show="imgMethod=squiggle|spiral"><label>波の細かさ</label><input type="number" data-s="imgFreq" data-stage="image" min="0.05" max="5" step="0.05" data-range="0.1,3" title="線間隔ぶんの長さに入る波の数" /></div>
+        <div class="row" data-show="imgMethod=hatch"><label>重ねる段数</label><input type="number" data-s="imgHatchLevels" data-stage="image" min="1" max="4" step="1" /></div>
+        <div class="row" data-show="imgMethod=trace|centerline"><label>しきい値（これより濃い所が線）</label><input type="number" data-s="imgLevel" data-stage="image" min="0.02" max="0.98" step="0.01" /></div>
+        <div class="row" data-show="imgMethod=trace|centerline"><label>線の滑らかさ</label><input type="number" data-s="imgSmooth" data-stage="image" min="0" max="20" step="1" data-range="0,10" /></div>
+        <div class="row" data-show="imgMethod=trace|centerline"><label>小さいゴミを消す (px)</label><input type="number" data-s="imgMinSize" data-stage="image" min="0" max="100" step="1" data-range="0,30" /></div>
+        <label class="chk" data-show="imgMethod=trace"><input type="checkbox" data-s="imgOutline" data-stage="image" /> 輪郭を描く</label>
+        <div class="row" data-show="imgMethod=trace"><label>塗り</label>
+          <select data-s="imgFill" data-stage="image"><option value="none">なし</option><option value="hatch">斜線</option><option value="cross">格子</option></select>
+        </div>
+        <div class="row" data-show="imgMethod=hatch|trace"><label>線の角度 (°)</label><input type="number" data-s="imgHatchAngle" data-stage="image" min="0" max="180" step="1" /></div>
+        <label class="chk" data-show="imgMethod=squiggle|spiral|shift"><input type="checkbox" data-s="imgSkipWhite" data-stage="image" /> 白い所はペンを上げる</label>
+        <div class="row"><label>明るさ</label><input type="number" data-s="imgBrightness" data-stage="image" min="-1" max="1" step="0.02" /></div>
+        <div class="row"><label>コントラスト</label><input type="number" data-s="imgContrast" data-stage="image" min="-0.95" max="0.95" step="0.02" /></div>
+        <label class="chk"><input type="checkbox" data-s="imgInvert" data-stage="image" /> 白黒を反転</label>
+        <details class="sub" data-sec="imgDetail">
+          <summary>詳細</summary>
+          <div class="row"><label>ガンマ（濃さの付き方）</label><input type="number" data-s="imgGamma" data-stage="image" min="0.1" max="5" step="0.05" data-range="0.2,3" /></div>
+          <div class="row"><label>ぼかし（回数）</label><input type="number" data-s="imgBlur" data-stage="image" min="0" max="20" step="1" data-range="0,10" /></div>
+          <div class="row" data-show="imgMethod=squiggle|spiral|shift"><label>白とみなす薄さ</label><input type="number" data-s="imgWhite" data-stage="image" min="0" max="1" step="0.01" data-range="0,0.5" /></div>
+        </details>
+        <div class="note">画像は長い辺 600 px に縮めて使います。大きさは「4. 配置」で用紙に合わせてください。</div>
+      </div>
+      <div class="model-only">
       <div class="row"><label>描き方</label>
         <select data-s="mode" data-stage="lines"><option value="lines">線画（輪郭・稜線・等高線）</option><option value="opart">オプアート（平行線を高さでずらす）</option></select>
       </div>
@@ -136,6 +172,7 @@
         </div>
         <div class="row"><label>隠線の許容値 (px)</label><input type="number" data-s="hiddenTol" data-range="0,10" data-stage="lines" min="0" step="0.5" /></div>
       </details>
+      </div>
       </div>
     </details>
 
@@ -193,8 +230,9 @@
 
   <main>
     <div id="panes">
-      <div class="pane"><div class="paneTitle">3D モデル <small>ドラッグで回転（離すとその向きで描き直します）・ホイールで拡大</small></div><div id="view3d"></div>
-        <div class="views" id="views"><span class="vlabel">視点</span>
+      <div class="pane"><div class="paneTitle"><span id="srcTitle">3D モデル</span> <small id="srcHint">ドラッグで回転（離すとその向きで描き直します）・ホイールで拡大</small></div><div id="view3d"></div>
+        <div id="imgView" class="img-only"><canvas id="imgCanvas"></canvas></div>
+        <div class="views model-only" id="views"><span class="vlabel">視点</span>
           <button data-view="top">上</button><button data-view="bottom">下</button><button data-view="front">前</button><button data-view="back">後</button><button data-view="left">左</button><button data-view="right">右</button><button data-view="iso">等角</button><button data-view="oblique" title="水平 -35°・仰角 20°">斜め</button><button data-view="camera" title="3Dビューを回すとその向きで描きます">3Dビュー</button>
           <span class="angles"><label>水平 <input type="number" id="azimuth" min="-180" max="180" step="1" />°</label><label>仰角 <input type="number" id="elevation" min="-90" max="90" step="1" />°</label></span>
         </div></div>

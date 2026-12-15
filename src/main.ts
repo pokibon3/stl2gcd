@@ -10,6 +10,7 @@ import { PRESETS, loadProfiles, saveProfiles, loadCurrentId, newId, normalizePro
 import { Moonraker } from './output/moonraker';
 import { SerialStreamer } from './output/serial';
 import { demoMesh } from './demo';
+import { darknessMap, rgbaToGray, type GrayImage, type ImageOptions, type ImageMethod, type FillMode } from './core/image';
 import { textBlock, needsKanji, type LatinFont, type KanjiFont } from './core/text';
 import type { TitleBlock } from './core/plot';
 
@@ -105,6 +106,25 @@ const DEFAULTS = {
   opSmooth: 8,
   opMargin: 10,
   opInvert: false,
+  // image input (stage 1)
+  imgMethod: 'squiggle',
+  imgLines: 70,
+  imgAmp: 0.9,
+  imgFreq: 1,
+  imgBrightness: 0,
+  imgContrast: 0,
+  imgGamma: 1,
+  imgInvert: false,
+  imgBlur: 1,
+  imgSkipWhite: false,
+  imgWhite: 0.06,
+  imgHatchLevels: 4,
+  imgHatchAngle: 45,
+  imgLevel: 0.5,
+  imgSmooth: 2,
+  imgMinSize: 3,
+  imgOutline: true,
+  imgFill: 'none',
 };
 type Settings = typeof DEFAULTS;
 const SKEY = 'stl2gcd.settings.v1';
@@ -154,6 +174,10 @@ const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'modu
 let mesh: MeshData | null = null;
 let sourceName = '';
 let lastFile: File | null = null;
+/** what is being drawn: a 3D model or a raster image */
+let source: 'model' | 'image' = 'model';
+let gray: GrayImage | null = null;
+const IMAGE_RE = /\.(png|jpe?g|webp|gif|bmp|avif)$/i;
 let lines: { polylines: Float64Array[]; counts: Record<string, number> } | null = null;
 let lay: LayoutResult | null = null;
 let gcode = '';
@@ -189,6 +213,7 @@ function warn(msg: string) {
 // ------------------------------------------------------------------ model
 
 async function openFile(file: File) {
+  if (IMAGE_RE.test(file.name) || file.type.startsWith('image/')) return openImage(file);
   lastFile = file;
   busy(`${file.name} を読み込み中…`);
   try {
@@ -201,7 +226,73 @@ async function openFile(file: File) {
   }
 }
 
+// ------------------------------------------------------------------ image input
+
+const IMG_MAX = 600; // the picture is reduced to at most this many pixels per side
+async function openImage(file: File) {
+  busy(`${file.name} を読み込み中…`);
+  try {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, IMG_MAX / Math.max(bmp.width, bmp.height));
+    const w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
+    const cv = document.createElement('canvas');
+    cv.width = w;
+    cv.height = h;
+    const ctx = cv.getContext('2d', { willReadFrequently: true })!;
+    ctx.drawImage(bmp, 0, 0, w, h);
+    gray = rgbaToGray(ctx.getImageData(0, 0, w, h).data, w, h);
+    sourceName = file.name;
+    if (!userNamed) ($('outName') as HTMLInputElement).value = safeName(file.name.replace(/\.[^.]+$/, '')) + '.gcode';
+    $('modelInfo').textContent = `${file.name}\n画像 ${bmp.width} × ${bmp.height} px（${w} × ${h} px に縮めて使います）`;
+    log(`${file.name}: 画像 ${bmp.width} × ${bmp.height} px`);
+    bmp.close();
+    setSource('image');
+    worker.postMessage({ type: 'image', image: gray });
+    drawImageView();
+    runLines();
+  } catch (e) {
+    busy(null);
+    log('読み込みエラー: ' + (e as Error).message);
+    alert('画像を読み込めません: ' + (e as Error).message);
+  }
+}
+
+function imageOptions(): ImageOptions {
+  const s = settings;
+  return {
+    method: s.imgMethod as ImageMethod, lines: s.imgLines, amplitude: s.imgAmp, frequency: s.imgFreq,
+    brightness: s.imgBrightness, contrast: s.imgContrast, gamma: s.imgGamma, invert: s.imgInvert, blur: s.imgBlur,
+    skipWhite: s.imgSkipWhite, whiteLevel: s.imgWhite, hatchLevels: s.imgHatchLevels, hatchAngle: s.imgHatchAngle,
+    level: s.imgLevel, smooth: s.imgSmooth, minSize: s.imgMinSize, outline: s.imgOutline, fill: s.imgFill as FillMode,
+  };
+}
+
+/** Shows the picture as the line generator sees it (after brightness, contrast, blur...). */
+function drawImageView() {
+  if (!gray) return;
+  const cv = $<HTMLCanvasElement>('imgCanvas');
+  cv.width = gray.w;
+  cv.height = gray.h;
+  const d = darknessMap(gray, imageOptions());
+  const id = new ImageData(gray.w, gray.h);
+  for (let i = 0; i < d.length; i++) {
+    const g = Math.round((1 - d[i]) * 255);
+    id.data[i * 4] = id.data[i * 4 + 1] = id.data[i * 4 + 2] = g;
+    id.data[i * 4 + 3] = 255;
+  }
+  cv.getContext('2d')!.putImageData(id, 0, 0);
+}
+
+function setSource(s: 'model' | 'image') {
+  source = s;
+  document.body.classList.toggle('img-mode', s === 'image');
+  $('srcTitle').textContent = s === 'image' ? '元画像' : '3D モデル';
+  $('srcHint').textContent = s === 'image' ? '線を作るときの見え方（明るさ・コントラスト・ぼかし適用後）' : 'ドラッグで回転（離すとその向きで描き直します）・ホイールで拡大';
+  if (s === 'model') window.dispatchEvent(new Event('resize'));
+}
+
 function setMesh(m: MeshData, name: string) {
+  setSource('model');
   mesh = m;
   sourceName = name;
   if (!userNamed) ($('outName') as HTMLInputElement).value = safeName(name.replace(/\.[^.]+$/, '')) + '.gcode';
@@ -267,7 +358,7 @@ let inflight = false, rerun = false;
 /** true while a slider is being dragged: draw with a coarse depth buffer for speed */
 let sliding = false;
 function runLines(delay = 0) {
-  if (!mesh) return;
+  if (source === 'model' ? !mesh : !gray) return;
   clearTimeout(linesTimer);
   linesTimer = window.setTimeout(() => {
     // one job at a time; while busy only remember that the newest settings must run next
@@ -276,6 +367,10 @@ function runLines(delay = 0) {
     rerun = false;
     reqId++;
     busy('線を生成中…');
+    if (source === 'image') {
+      worker.postMessage({ type: 'runImage', reqId, opts: imageOptions() });
+      return;
+    }
     const opts = lineOptions();
     if (sliding) opts.resolution = Math.min(opts.resolution, 768);
     worker.postMessage({ type: 'run', reqId, view: currentView(), opts });
@@ -309,7 +404,9 @@ function relayout() {
   gcode = generateGcode(lay.paths, profile, ls.joinTol, {
     source: sourceName,
     comments: [
-      `view: ${viewName}${settings.hidden ? ', hidden lines removed' : ''}; silhouette ${c.silhouette}, crease ${c.crease}, boundary ${c.boundary}, wire ${c.wire}, contour ${c.contour}`,
+      source === 'image'
+        ? `image: ${settings.imgMethod}, ${settings.imgLines} lines`
+        : `view: ${viewName}${settings.hidden ? ', hidden lines removed' : ''}; silhouette ${c.silhouette}, crease ${c.crease}, boundary ${c.boundary}, wire ${c.wire}, contour ${c.contour}`,
       `scale ${lay.scale.toFixed(4)} mm/unit`,
       ...(ls.title ? [`title: ${settings.titleText.trim().replace(/\s*\n\s*/g, ' / ')}`] : []),
     ],
@@ -349,7 +446,7 @@ function setInput(el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
 function updateShows() {
   document.querySelectorAll<HTMLElement>('[data-show]').forEach((el) => {
     const [k, v] = el.dataset.show!.split('=');
-    el.style.display = String((settings as Record<string, unknown>)[k]) === v ? '' : 'none';
+    el.style.display = v.split('|').includes(String((settings as Record<string, unknown>)[k])) ? '' : 'none';
   });
   document.querySelectorAll<HTMLElement>('[data-show-p]').forEach((el) => {
     const m = el.dataset.showP!.match(/^(\w+)(!?=)(.*)$/)!;
@@ -407,6 +504,7 @@ document.querySelectorAll<HTMLInputElement>('[data-s]').forEach((el) => {
     updateShows();
     const stage = el.dataset.stage;
     if (stage === 'lines') runLines(sliding ? 30 : 150);
+    else if (stage === 'image') { drawImageView(); runLines(sliding ? 30 : 150); }
     else if (stage === 'layout') relayout();
     else if (stage === 'preview') { preview.penWidth = settings.penWidth; preview.lineMode = settings.previewLine; preview.draw(); }
     else if (stage === 'reload' && lastFile && /\.(step|stp|iges|igs|brep)$/i.test(lastFile.name)) openFile(lastFile);
