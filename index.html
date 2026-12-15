@@ -36,8 +36,8 @@
     <details class="sec" data-sec="model" open>
       <summary>1. モデル</summary>
       <label id="drop" class="drop">
-        <input type="file" id="file" accept=".stl,.step,.stp,.iges,.igs,.obj,.brep,.png,.jpg,.jpeg,.webp,.gif,.bmp,image/*" hidden />
-        <span>STL / STEP / IGES / OBJ / 画像 をドロップ<br /><small>またはクリックして選択</small></span>
+        <input type="file" id="file" accept=".stl,.step,.stp,.iges,.igs,.obj,.brep,.svg,.png,.jpg,.jpeg,.webp,.gif,.bmp,image/*" hidden />
+        <span>STL / STEP / IGES / OBJ / SVG / 画像 をドロップ<br /><small>またはクリックして選択</small></span>
       </label>
       <div id="modelInfo" class="info">未読み込み</div>
       <div class="row"><label>タイトル</label><textarea data-s="titleText" data-stage="layout" rows="2" placeholder="空なら描きません（漢字・複数行可）" class="title"></textarea></div>
@@ -99,6 +99,8 @@
             <option value="hatch">ハッチング（濃さで線を重ねる）</option>
             <option value="trace">輪郭トレース（ロゴ・イラスト）</option>
             <option value="centerline">中心線（手書きの線画）</option>
+            <option value="edges">エッジ抽出（写真を線画風に）</option>
+            <option value="stipple">点描（一筆書き／点）</option>
           </select>
         </div>
         <div class="row" data-show="imgMethod=squiggle|shift|spiral|hatch|trace"><label data-show="imgMethod=squiggle|shift">線の本数</label><label data-show="imgMethod=spiral">巻き数</label><label data-show="imgMethod=hatch">線の本数（高さあたり）</label><label data-show="imgMethod=trace">塗りの線の本数（高さあたり）</label><input type="number" data-s="imgLines" data-stage="image" min="2" max="1000" step="1" data-range="5,250" /></div>
@@ -106,8 +108,15 @@
         <div class="row" data-show="imgMethod=squiggle|spiral"><label>波の細かさ</label><input type="number" data-s="imgFreq" data-stage="image" min="0.05" max="5" step="0.05" data-range="0.1,3" title="線間隔ぶんの長さに入る波の数" /></div>
         <div class="row" data-show="imgMethod=hatch"><label>重ねる段数</label><input type="number" data-s="imgHatchLevels" data-stage="image" min="1" max="4" step="1" /></div>
         <div class="row" data-show="imgMethod=trace|centerline"><label>しきい値（これより濃い所が線）</label><input type="number" data-s="imgLevel" data-stage="image" min="0.02" max="0.98" step="0.01" /></div>
-        <div class="row" data-show="imgMethod=trace|centerline"><label>線の滑らかさ</label><input type="number" data-s="imgSmooth" data-stage="image" min="0" max="20" step="1" data-range="0,10" /></div>
-        <div class="row" data-show="imgMethod=trace|centerline"><label>小さいゴミを消す (px)</label><input type="number" data-s="imgMinSize" data-stage="image" min="0" max="100" step="1" data-range="0,30" /></div>
+        <div class="row" data-show="imgMethod=trace|centerline|edges"><label>線の滑らかさ</label><input type="number" data-s="imgSmooth" data-stage="image" min="0" max="20" step="1" data-range="0,10" /></div>
+        <div class="row" data-show="imgMethod=trace|centerline|edges"><label>小さいゴミを消す (px)</label><input type="number" data-s="imgMinSize" data-stage="image" min="0" max="100" step="1" data-range="0,30" /></div>
+        <div class="row" data-show="imgMethod=edges"><label>拾う強さ（強いエッジ）</label><input type="number" data-s="imgEdgeHigh" data-stage="image" min="0.01" max="1" step="0.01" title="これより強い明るさの変化を必ず線にします。小さいほど線が増えます" /></div>
+        <div class="row" data-show="imgMethod=edges"><label>つなげる強さ（弱いエッジ）</label><input type="number" data-s="imgEdgeLow" data-stage="image" min="0" max="1" step="0.01" title="強いエッジにつながっている所は、ここまで弱くても線にします" /></div>
+        <div class="row" data-show="imgMethod=stipple"><label>点の数</label><input type="number" data-s="imgPoints" data-stage="image" min="10" max="50000" step="100" data-range="200,20000" /></div>
+        <div class="row" data-show="imgMethod=stipple"><label>点をならす回数</label><input type="number" data-s="imgRelax" data-stage="image" min="0" max="50" step="1" data-range="0,30" title="多いほど点が均等に並びます（時間がかかります）" /></div>
+        <div class="row" data-show="imgMethod=stipple"><label>仕上げ</label>
+          <select data-s="imgStippleMode" data-stage="image"><option value="tsp">一筆書き（点を 1 本の線でつなぐ）</option><option value="dots">点を打つ（小さな丸）</option></select>
+        </div>
         <label class="chk" data-show="imgMethod=trace"><input type="checkbox" data-s="imgOutline" data-stage="image" /> 輪郭を描く</label>
         <div class="row" data-show="imgMethod=trace"><label>塗り</label>
           <select data-s="imgFill" data-stage="image"><option value="none">なし</option><option value="hatch">斜線</option><option value="cross">格子</option></select>
@@ -121,9 +130,13 @@
           <summary>詳細</summary>
           <div class="row"><label>ガンマ（濃さの付き方）</label><input type="number" data-s="imgGamma" data-stage="image" min="0.1" max="5" step="0.05" data-range="0.2,3" /></div>
           <div class="row"><label>ぼかし（回数）</label><input type="number" data-s="imgBlur" data-stage="image" min="0" max="20" step="1" data-range="0,10" /></div>
-          <div class="row" data-show="imgMethod=squiggle|spiral|shift"><label>白とみなす薄さ</label><input type="number" data-s="imgWhite" data-stage="image" min="0" max="1" step="0.01" data-range="0,0.5" /></div>
+          <div class="row" data-show="imgMethod=squiggle|spiral|shift|stipple"><label>白とみなす薄さ</label><input type="number" data-s="imgWhite" data-stage="image" min="0" max="1" step="0.01" data-range="0,0.5" /></div>
         </details>
         <div class="note">画像は長い辺 600 px に縮めて使います。大きさは「4. 配置」で用紙に合わせてください。</div>
+      </div>
+      <div class="svg-only">
+        <div class="row"><label>曲線の細かさ (mm)</label><input type="number" data-s="svgTol" data-stage="lines" min="0.005" max="1" step="0.005" data-range="0.01,0.5" title="曲線を直線で近似するときの許容誤差。小さいほど滑らか" /></div>
+        <div class="note">SVG の図形（path・線・四角・円など）の輪郭をそのまま描きます。塗りは描きません。非表示の要素は除きます。「4. 配置」で「倍率を指定」にすると 1 = SVG の実寸です。</div>
       </div>
       <div class="model-only">
       <div class="row"><label>描き方</label>

@@ -3,6 +3,7 @@ import { layoutPaths, generateGcode, computeStats, polyLength, clipPolyline, typ
 import { PRESETS, profileFromPrinterCfg } from '../src/core/profiles.ts';
 import { readFileSync, existsSync } from 'node:fs';
 import { textPolylines, textBlock, needsKanji } from '../src/core/text.ts';
+import { parsePath, parseTransform } from '../src/core/svg.ts';
 import { imageToLines, IMAGE_DEFAULTS, rgbaToGray, type GrayImage } from '../src/core/image.ts';
 
 let fails = 0;
@@ -210,6 +211,53 @@ ok(near(total(r.polylines.slice(0)), 0, 1e9), `sphere ${pm.triCount} tris: prepa
   q = imageToLines({ w, h, v: r }, { ...IMAGE_DEFAULTS, method: 'centerline', blur: 0 });
   const rl = q.polylines.reduce((a, p) => a + polyLength(p), 0);
   ok(q.polylines.length === 1 && near(rl, 2 * Math.PI * 28, 8), `centerline ring: ${q.polylines.length} loop, length ${rl.toFixed(1)} ≈ ${(2*Math.PI*28).toFixed(1)}`);
+}
+
+// ---- stage 3: SVG paths, edges, stippling
+{
+  const L = (pls: number[][]) => pls.reduce((a, p) => a + polyLength(Float64Array.from(p)), 0);
+  ok(near(L(parsePath('M0 0 L10 0 l0 10 H0 Z', 0.01)), 40, 1e-9), 'svg path M/L/l/H/Z square = 40');
+  ok(near(L(parsePath('M0,0 C0,0 10,0 10,0', 0.01)), 10, 1e-6), 'svg straight cubic = 10');
+  const circ = L(parsePath('M-10 0 A10 10 0 1 0 10 0 A10 10 0 1 0 -10 0Z', 0.001));
+  ok(near(circ, 2 * Math.PI * 10, 0.05), `svg arcs circle ${circ.toFixed(3)} ≈ 62.832`);
+  const packed = L(parsePath('M0 0a5 5 0 1010 0', 0.001));
+  ok(near(packed, Math.PI * 5, 0.05), `svg packed arc flags ${packed.toFixed(3)} ≈ 15.708`);
+  ok(parsePath('M0 0 10 0 M20 0 30 0', 0.1).length === 2, 'svg implicit lineto after M, two subpaths');
+  const q = L(parsePath('M0 0 Q5 10 10 0 T20 0', 0.001));
+  ok(q > 2 * 11 && q < 2 * 15, `svg Q/T length ${q.toFixed(2)}`);
+  const m = parseTransform('translate(10 5) rotate(90) scale(2)');
+  ok(near(m[0], 0, 1e-9) && near(m[1], 2, 1e-9) && near(m[4], 10, 1e-9) && near(m[5], 5, 1e-9), `svg transform ${m.map((v) => +v.toFixed(3))}`);
+
+  // edges: black square on white -> outline ~ 4*40
+  const w = 100, h = 100, v = new Float32Array(w * h).fill(1);
+  for (let y = 30; y < 70; y++) for (let x = 30; x < 70; x++) v[y * w + x] = 0;
+  const e = imageToLines({ w, h, v }, { ...IMAGE_DEFAULTS, method: 'edges', blur: 1, smooth: 0 });
+  const el = e.polylines.reduce((a, p) => a + polyLength(p), 0);
+  ok(e.polylines.length >= 1 && near(el, 160, 25), `edges square: ${e.polylines.length} lines, length ${el.toFixed(1)} ≈ 160`);
+  const flat = imageToLines({ w, h, v: new Float32Array(w * h).fill(0.5) }, { ...IMAGE_DEFAULTS, method: 'edges' });
+  ok(flat.polylines.length === 0, 'edges: flat grey has no edges');
+
+  // stipple: left half black, right half white -> points only on the left; TSP is one line
+  const s2 = new Float32Array(w * h).fill(1);
+  for (let y = 0; y < h; y++) for (let x = 0; x < 50; x++) s2[y * w + x] = 0;
+  const t0 = performance.now();
+  const st = imageToLines({ w, h, v: s2 }, { ...IMAGE_DEFAULTS, method: 'stipple', points: 500, relax: 5 });
+  const ms = performance.now() - t0;
+  const pl = st.polylines[0];
+  let maxx = 0;
+  for (let i = 0; i < pl.length; i += 2) maxx = Math.max(maxx, pl[i]);
+  ok(st.polylines.length === 1 && pl.length === 1000 && maxx <= 51, `stipple tsp: 1 line through 500 points, max x ${maxx.toFixed(1)} (${ms.toFixed(0)} ms)`);
+  // TSP should be far shorter than a random order: ~ sqrt(N*A) ≈ sqrt(500*5000) = 1581
+  const tl = polyLength(pl);
+  ok(tl < 2400, `stipple tsp length ${tl.toFixed(0)} (random would be ~${(500 * 52).toFixed(0)})`);
+  const dots = imageToLines({ w, h, v: s2 }, { ...IMAGE_DEFAULTS, method: 'stipple', points: 300, relax: 2, stippleMode: 'dots' });
+  ok(dots.polylines.length === 300, `stipple dots: ${dots.polylines.length}`);
+  // performance at full size
+  const big = new Float32Array(600 * 450);
+  for (let i = 0; i < big.length; i++) big[i] = ((i % 600) / 600);
+  const t1 = performance.now();
+  const sb = imageToLines({ w: 600, h: 450, v: big }, { ...IMAGE_DEFAULTS, method: 'stipple', points: 5000, relax: 8 });
+  ok(sb.polylines[0].length === 10000, `stipple 600x450, 5000 points, 8 relax: ${(performance.now() - t1).toFixed(0)} ms`);
 }
 console.log(fails ? `${fails} FAILED` : 'all passed');
 process.exit(fails ? 1 : 0);

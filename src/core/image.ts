@@ -1,6 +1,7 @@
 // Raster image -> pen-plotter lines.
 // Stage 1: squiggle waves, shifted lines, a spiral and tonal hatching.
-// Stage 2: outline tracing (with hatched fill) and centre-line tracing of line art. Pure TypeScript (Worker, main thread, Node tests).
+// Stage 2: outline tracing (with hatched fill) and centre-line tracing of line art.
+// Stage 3: edge detection (Canny) and stippling (weighted Voronoi) drawn as dots or one TSP line. Pure TypeScript (Worker, main thread, Node tests).
 //
 // Coordinates of the result: image pixels, x to the right, y UP (row 0 is the top
 // of the picture, so y = height - row). The layout step scales them to the paper.
@@ -14,7 +15,7 @@ export interface GrayImage {
 
 import { chainSegments } from './lines.ts';
 
-export type ImageMethod = 'squiggle' | 'shift' | 'spiral' | 'hatch' | 'trace' | 'centerline';
+export type ImageMethod = 'squiggle' | 'shift' | 'spiral' | 'hatch' | 'trace' | 'centerline' | 'edges' | 'stipple';
 export type FillMode = 'none' | 'hatch' | 'cross';
 
 export interface ImageOptions {
@@ -37,12 +38,20 @@ export interface ImageOptions {
   minSize: number; // px: drop blobs / strokes smaller than this
   outline: boolean; // trace: draw the outlines
   fill: FillMode; // trace: hatch the inside (lines = hatch lines across the height)
+  // edges
+  edgeHigh: number; // 0..1 of the strongest gradient: certain edges
+  edgeLow: number; // 0..1: weaker edges kept when connected to certain ones
+  // stipple
+  points: number;
+  relax: number; // Lloyd iterations
+  stippleMode: 'tsp' | 'dots';
 }
 
 export const IMAGE_DEFAULTS: ImageOptions = {
   method: 'squiggle', lines: 70, amplitude: 0.9, frequency: 1, brightness: 0, contrast: 0, gamma: 1,
   invert: false, blur: 1, skipWhite: false, whiteLevel: 0.06, hatchLevels: 4, hatchAngle: 45,
   level: 0.5, smooth: 2, minSize: 3, outline: true, fill: 'none',
+  edgeHigh: 0.3, edgeLow: 0.12, points: 3000, relax: 8, stippleMode: 'tsp',
 };
 
 export interface ImageResult {
@@ -127,6 +136,8 @@ export function imageToLines(img: GrayImage, o: ImageOptions, onProgress?: (p: n
     case 'hatch': r = hatch(img, at, o); break;
     case 'trace': r = trace(img, d, at, o); break;
     case 'centerline': r = centerline(img, d, o); break;
+    case 'edges': r = edges(img, d, o); break;
+    case 'stipple': r = stipple(img, d, o); break;
     default: r = squiggle(img, at, o);
   }
   counts.contour = r.polylines.length;
@@ -347,7 +358,12 @@ function centerline(img: GrayImage, d: Float32Array, o: ImageOptions) {
   const W = w + 2, H = h + 2;
   const g = new Uint8Array(W * H);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[y * w + x] > o.level) g[(y + 1) * W + x + 1] = 1;
-  // Zhang-Suen
+  thin(g, W, H);
+  return { polylines: traceSkeleton(g, W, H, h, o) };
+}
+
+/** Zhang-Suen thinning of a padded binary grid, in place. */
+function thin(g: Uint8Array, W: number, H: number) {
   const del: number[] = [];
   for (let changed = true; changed; ) {
     changed = false;
@@ -370,6 +386,10 @@ function centerline(img: GrayImage, d: Float32Array, o: ImageOptions) {
       if (del.length) changed = true;
     }
   }
+}
+
+/** Walks a 1-pixel skeleton (padded grid) into polylines between ends and junctions. */
+function traceSkeleton(g: Uint8Array, W: number, H: number, h: number, o: { minSize: number; smooth: number }): Float64Array[] {
   // neighbours: 4-connected ones, plus diagonals not already reachable through a 4-neighbour
   const nb = (k: number): number[] => {
     const out: number[] = [];
@@ -431,7 +451,7 @@ function centerline(img: GrayImage, d: Float32Array, o: ImageOptions) {
     const closed = c.pts[0] === c.pts[c.pts.length - 1];
     pen.out.push(smoothPath(pl, o.smooth, closed));
   }
-  return { polylines: pen.out };
+  return pen.out;
 }
 
 function polyArea(pl: Float64Array) {
@@ -474,4 +494,205 @@ export function rgbaToGray(rgba: Uint8ClampedArray, w: number, h: number): GrayI
     v[i] = y * a + (1 - a);
   }
   return { w, h, v };
+}
+
+// ------------------------------------------------------------------ stage 3: edges
+
+/** Canny edges of the darkness map (Sobel, non-maximum suppression, hysteresis), traced into lines. */
+function edges(img: GrayImage, d: Float32Array, o: ImageOptions) {
+  const { w, h } = img;
+  const mag = new Float32Array(w * h), dir = new Uint8Array(w * h);
+  let max = 0;
+  const at = (x: number, y: number) => d[Math.min(h - 1, Math.max(0, y)) * w + Math.min(w - 1, Math.max(0, x))];
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const gx = at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x - 1, y) - at(x - 1, y + 1);
+      const gy = at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x, y - 1) - at(x + 1, y - 1);
+      const m = Math.hypot(gx, gy);
+      mag[y * w + x] = m;
+      if (m > max) max = m;
+      // 0: horizontal gradient (vertical edge), 1: 45deg, 2: vertical, 3: 135deg
+      let a = (Math.atan2(gy, gx) * 180) / Math.PI;
+      if (a < 0) a += 180;
+      dir[y * w + x] = a < 22.5 || a >= 157.5 ? 0 : a < 67.5 ? 1 : a < 112.5 ? 2 : 3;
+    }
+  }
+  if (max <= 0) return { polylines: [] };
+  const hi = Math.max(1e-6, o.edgeHigh) * max, lo = Math.min(o.edgeLow, o.edgeHigh) * max;
+  const W = w + 2, H = h + 2;
+  const g = new Uint8Array(W * H); // 1 weak, 2 strong
+  const OFF = [[1, 0], [1, 1], [0, 1], [-1, 1]];
+  const stack: number[] = [];
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const k = y * w + x, m = mag[k];
+      if (m < lo) continue;
+      const [ox, oy] = OFF[dir[k]];
+      if (m < mag[k + oy * w + ox] || m < mag[k - oy * w - ox]) continue;
+      const q = (y + 1) * W + x + 1;
+      g[q] = m >= hi ? 2 : 1;
+      if (g[q] === 2) stack.push(q);
+    }
+  }
+  // hysteresis: weak pixels connected to strong ones become strong
+  while (stack.length) {
+    const q = stack.pop()!;
+    for (const dq of [-W - 1, -W, -W + 1, -1, 1, W - 1, W, W + 1]) if (g[q + dq] === 1) { g[q + dq] = 2; stack.push(q + dq); }
+  }
+  for (let q = 0; q < g.length; q++) g[q] = g[q] === 2 ? 1 : 0;
+  thin(g, W, H);
+  return { polylines: traceSkeleton(g, W, H, h, o) };
+}
+
+// ------------------------------------------------------------------ stage 3: stippling
+
+/** Small deterministic PRNG so the same settings give the same picture. */
+function rng(seed: number) {
+  return () => {
+    seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Weighted Voronoi stippling (Secord): points follow the darkness; then dots or one TSP path. */
+function stipple(img: GrayImage, d: Float32Array, o: ImageOptions) {
+  const { w, h } = img;
+  const N = Math.max(10, Math.min(50000, Math.round(o.points)));
+  // density: ignore near-white so the paper stays clean
+  const rho = new Float32Array(w * h);
+  let total = 0;
+  for (let k = 0; k < rho.length; k++) { const v = d[k] < o.whiteLevel ? 0 : d[k]; rho[k] = v; total += v; }
+  if (total <= 0) return { polylines: [] };
+  // initial points by inverse-CDF sampling
+  const cdf = new Float64Array(rho.length);
+  let acc = 0;
+  for (let k = 0; k < rho.length; k++) { acc += rho[k]; cdf[k] = acc; }
+  const rand = rng(12345);
+  const px = new Float64Array(N), py = new Float64Array(N);
+  for (let n = 0; n < N; n++) {
+    const r = rand() * acc;
+    let lo = 0, hi = cdf.length - 1;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (cdf[m] < r) lo = m + 1; else hi = m; }
+    px[n] = (lo % w) + rand();
+    py[n] = Math.floor(lo / w) + rand();
+  }
+  // Lloyd relaxation with density-weighted centroids (row-major pixel coords, y down)
+  const cell = Math.max(1, Math.sqrt((w * h) / N));
+  const gw = Math.ceil(w / cell), gh = Math.ceil(h / cell);
+  const head = new Int32Array(gw * gh), next = new Int32Array(N);
+  const build = () => {
+    head.fill(-1);
+    for (let n = 0; n < N; n++) {
+      const c = Math.min(gh - 1, Math.max(0, Math.floor(py[n] / cell))) * gw + Math.min(gw - 1, Math.max(0, Math.floor(px[n] / cell)));
+      next[n] = head[c];
+      head[c] = n;
+    }
+  };
+  const nearest = (x: number, y: number) => {
+    const cx = Math.floor(x / cell), cy = Math.floor(y / cell);
+    let best = -1, bd = Infinity;
+    for (let r = 0; r < Math.max(gw, gh); r++) {
+      for (let j = cy - r; j <= cy + r; j++) {
+        if (j < 0 || j >= gh) continue;
+        for (let i = cx - r; i <= cx + r; i++) {
+          if (i < 0 || i >= gw || (Math.abs(i - cx) !== r && Math.abs(j - cy) !== r)) continue;
+          for (let n = head[j * gw + i]; n >= 0; n = next[n]) {
+            const dd = (px[n] - x) ** 2 + (py[n] - y) ** 2;
+            if (dd < bd) { bd = dd; best = n; }
+          }
+        }
+      }
+      if (best >= 0 && bd <= (r * cell) ** 2) break;
+    }
+    return best;
+  };
+  const sx = new Float64Array(N), sy = new Float64Array(N), sw = new Float64Array(N);
+  for (let it = 0; it < Math.max(0, Math.round(o.relax)); it++) {
+    build();
+    sx.fill(0); sy.fill(0); sw.fill(0);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const r = rho[y * w + x];
+        if (r <= 0) continue;
+        const n = nearest(x + 0.5, y + 0.5);
+        sx[n] += r * (x + 0.5); sy[n] += r * (y + 0.5); sw[n] += r;
+      }
+    }
+    for (let n = 0; n < N; n++) if (sw[n] > 0) { px[n] = sx[n] / sw[n]; py[n] = sy[n] / sw[n]; }
+  }
+  // to result coordinates (y up)
+  for (let n = 0; n < N; n++) py[n] = h - py[n];
+  if (o.stippleMode === 'dots') {
+    const r = Math.max(0.5, cell * 0.12);
+    const out: Float64Array[] = [];
+    for (let n = 0; n < N; n++) {
+      const pl = new Float64Array(14);
+      for (let k = 0; k <= 6; k++) { const a = (k / 6) * 2 * Math.PI; pl[k * 2] = px[n] + r * Math.cos(a); pl[k * 2 + 1] = py[n] + r * Math.sin(a); }
+      out.push(pl);
+    }
+    return { polylines: out };
+  }
+  const order = tspOrder(px, py, cell);
+  const pl = new Float64Array(N * 2);
+  order.forEach((n, i) => { pl[i * 2] = px[n]; pl[i * 2 + 1] = py[n]; });
+  return { polylines: [pl] };
+}
+
+/** Open TSP path: grid nearest neighbour, then windowed 2-opt within a time budget. */
+function tspOrder(px: Float64Array, py: Float64Array, cell: number): Int32Array {
+  const N = px.length;
+  let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
+  for (let n = 0; n < N; n++) { minx = Math.min(minx, px[n]); maxx = Math.max(maxx, px[n]); miny = Math.min(miny, py[n]); maxy = Math.max(maxy, py[n]); }
+  const gw = Math.max(1, Math.ceil((maxx - minx) / cell) + 1), gh = Math.max(1, Math.ceil((maxy - miny) / cell) + 1);
+  const buckets: number[][] = Array.from({ length: gw * gh }, () => []);
+  const cellOf = (n: number) => Math.floor((py[n] - miny) / cell) * gw + Math.floor((px[n] - minx) / cell);
+  for (let n = 0; n < N; n++) buckets[cellOf(n)].push(n);
+  const used = new Uint8Array(N);
+  const order = new Int32Array(N);
+  // start at the point nearest the lower-left corner
+  let cur = 0;
+  for (let n = 1; n < N; n++) if (px[n] + py[n] < px[cur] + py[cur]) cur = n;
+  for (let k = 0; k < N; k++) {
+    order[k] = cur;
+    used[cur] = 1;
+    const b = buckets[cellOf(cur)];
+    b.splice(b.indexOf(cur), 1);
+    if (k === N - 1) break;
+    const cx = Math.floor((px[cur] - minx) / cell), cy = Math.floor((py[cur] - miny) / cell);
+    let best = -1, bd = Infinity;
+    for (let r = 0; r < Math.max(gw, gh); r++) {
+      for (let j = cy - r; j <= cy + r; j++) {
+        if (j < 0 || j >= gh) continue;
+        for (let i = cx - r; i <= cx + r; i++) {
+          if (i < 0 || i >= gw || (Math.abs(i - cx) !== r && Math.abs(j - cy) !== r)) continue;
+          for (const n of buckets[j * gw + i]) {
+            const dd = (px[n] - px[cur]) ** 2 + (py[n] - py[cur]) ** 2;
+            if (dd < bd) { bd = dd; best = n; }
+          }
+        }
+      }
+      if (best >= 0 && bd <= (r * cell) ** 2) break;
+    }
+    cur = best;
+  }
+  // windowed 2-opt
+  const dist = (a: number, b: number) => Math.hypot(px[order[a]] - px[order[b]], py[order[a]] - py[order[b]]);
+  const t0 = performance.now();
+  const K = 40;
+  for (let pass = 0; pass < 8; pass++) {
+    let improved = false;
+    for (let i = 0; i < N - 3; i++) {
+      for (let j = i + 2; j < Math.min(N - 1, i + K); j++) {
+        if (dist(i, i + 1) + dist(j, j + 1) > dist(i, j) + dist(i + 1, j + 1) + 1e-9) {
+          for (let a = i + 1, b = j; a < b; a++, b--) { const t = order[a]; order[a] = order[b]; order[b] = t; }
+          improved = true;
+        }
+      }
+      if ((i & 1023) === 0 && performance.now() - t0 > 1500) return order;
+    }
+    if (!improved) break;
+  }
+  return order;
 }

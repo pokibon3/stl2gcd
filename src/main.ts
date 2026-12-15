@@ -10,6 +10,7 @@ import { PRESETS, loadProfiles, saveProfiles, loadCurrentId, newId, normalizePro
 import { Moonraker } from './output/moonraker';
 import { SerialStreamer } from './output/serial';
 import { demoMesh } from './demo';
+import { svgToPolylines } from './core/svg';
 import { darknessMap, rgbaToGray, type GrayImage, type ImageOptions, type ImageMethod, type FillMode } from './core/image';
 import { textBlock, needsKanji, type LatinFont, type KanjiFont } from './core/text';
 import type { TitleBlock } from './core/plot';
@@ -125,6 +126,12 @@ const DEFAULTS = {
   imgMinSize: 3,
   imgOutline: true,
   imgFill: 'none',
+  imgEdgeHigh: 0.3,
+  imgEdgeLow: 0.12,
+  imgPoints: 3000,
+  imgRelax: 8,
+  imgStippleMode: 'tsp',
+  svgTol: 0.05,
 };
 type Settings = typeof DEFAULTS;
 const SKEY = 'stl2gcd.settings.v1';
@@ -175,7 +182,8 @@ let mesh: MeshData | null = null;
 let sourceName = '';
 let lastFile: File | null = null;
 /** what is being drawn: a 3D model or a raster image */
-let source: 'model' | 'image' = 'model';
+let source: 'model' | 'image' | 'svg' = 'model';
+let svgText = '';
 let gray: GrayImage | null = null;
 const IMAGE_RE = /\.(png|jpe?g|webp|gif|bmp|avif)$/i;
 let lines: { polylines: Float64Array[]; counts: Record<string, number> } | null = null;
@@ -213,6 +221,7 @@ function warn(msg: string) {
 // ------------------------------------------------------------------ model
 
 async function openFile(file: File) {
+  if (/\.svg$/i.test(file.name) || file.type === 'image/svg+xml') return openSvg(file);
   if (IMAGE_RE.test(file.name) || file.type.startsWith('image/')) return openImage(file);
   lastFile = file;
   busy(`${file.name} を読み込み中…`);
@@ -264,6 +273,8 @@ function imageOptions(): ImageOptions {
     brightness: s.imgBrightness, contrast: s.imgContrast, gamma: s.imgGamma, invert: s.imgInvert, blur: s.imgBlur,
     skipWhite: s.imgSkipWhite, whiteLevel: s.imgWhite, hatchLevels: s.imgHatchLevels, hatchAngle: s.imgHatchAngle,
     level: s.imgLevel, smooth: s.imgSmooth, minSize: s.imgMinSize, outline: s.imgOutline, fill: s.imgFill as FillMode,
+    edgeHigh: s.imgEdgeHigh, edgeLow: s.imgEdgeLow, points: s.imgPoints, relax: s.imgRelax,
+    stippleMode: s.imgStippleMode === 'dots' ? 'dots' : 'tsp',
   };
 }
 
@@ -283,11 +294,53 @@ function drawImageView() {
   cv.getContext('2d')!.putImageData(id, 0, 0);
 }
 
-function setSource(s: 'model' | 'image') {
+// ------------------------------------------------------------------ SVG input
+
+async function openSvg(file: File) {
+  try {
+    svgText = await file.text();
+    sourceName = file.name;
+    if (!userNamed) ($('outName') as HTMLInputElement).value = safeName(file.name.replace(/\.[^.]+$/, '')) + '.gcode';
+    setSource('svg');
+    log(`${file.name}: SVG を読み込みました`);
+    // show the artwork itself
+    const url = URL.createObjectURL(new Blob([svgText], { type: 'image/svg+xml' }));
+    const im = new Image();
+    im.onload = () => {
+      const cv = $<HTMLCanvasElement>('imgCanvas');
+      const k = Math.min(4, 1200 / Math.max(im.naturalWidth || 300, im.naturalHeight || 300));
+      cv.width = Math.max(1, Math.round((im.naturalWidth || 300) * k));
+      cv.height = Math.max(1, Math.round((im.naturalHeight || 300) * k));
+      const ctx = cv.getContext('2d')!;
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, cv.width, cv.height);
+      ctx.drawImage(im, 0, 0, cv.width, cv.height);
+      URL.revokeObjectURL(url);
+    };
+    im.src = url;
+    runSvg();
+  } catch (e) {
+    log('読み込みエラー: ' + (e as Error).message);
+    alert('SVG を読み込めません: ' + (e as Error).message);
+  }
+}
+
+function runSvg() {
+  const doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
+  if (doc.querySelector('parsererror')) throw new Error('SVG の書式が正しくありません');
+  const r = svgToPolylines(doc, Math.max(0.005, settings.svgTol));
+  $('modelInfo').textContent = `${sourceName}\nSVG ${r.width.toFixed(1)} × ${r.height.toFixed(1)} mm　図形 ${r.shapes}　線 ${r.polylines.length}`;
+  const counts = { silhouette: 0, crease: 0, boundary: 0, wire: 0, contour: r.polylines.length, segments: 0 };
+  lines = { polylines: r.polylines, counts };
+  relayout();
+}
+
+function setSource(s: 'model' | 'image' | 'svg') {
   source = s;
   document.body.classList.toggle('img-mode', s === 'image');
-  $('srcTitle').textContent = s === 'image' ? '元画像' : '3D モデル';
-  $('srcHint').textContent = s === 'image' ? '線を作るときの見え方（明るさ・コントラスト・ぼかし適用後）' : 'ドラッグで回転（離すとその向きで描き直します）・ホイールで拡大';
+  document.body.classList.toggle('svg-mode', s === 'svg');
+  $('srcTitle').textContent = s === 'image' ? '元画像' : s === 'svg' ? 'SVG' : '3D モデル';
+  $('srcHint').textContent = s === 'image' ? '線を作るときの見え方（明るさ・コントラスト・ぼかし適用後）' : s === 'svg' ? '図形の輪郭をそのまま線にします（「倍率を指定」で 1 = 実寸）' : 'ドラッグで回転（離すとその向きで描き直します）・ホイールで拡大';
   if (s === 'model') window.dispatchEvent(new Event('resize'));
 }
 
@@ -358,6 +411,7 @@ let inflight = false, rerun = false;
 /** true while a slider is being dragged: draw with a coarse depth buffer for speed */
 let sliding = false;
 function runLines(delay = 0) {
+  if (source === 'svg') { try { runSvg(); } catch (e) { warn((e as Error).message); } return; }
   if (source === 'model' ? !mesh : !gray) return;
   clearTimeout(linesTimer);
   linesTimer = window.setTimeout(() => {
@@ -404,7 +458,9 @@ function relayout() {
   gcode = generateGcode(lay.paths, profile, ls.joinTol, {
     source: sourceName,
     comments: [
-      source === 'image'
+      source === 'svg'
+        ? `svg: ${lines.polylines.length} paths`
+        : source === 'image'
         ? `image: ${settings.imgMethod}, ${settings.imgLines} lines`
         : `view: ${viewName}${settings.hidden ? ', hidden lines removed' : ''}; silhouette ${c.silhouette}, crease ${c.crease}, boundary ${c.boundary}, wire ${c.wire}, contour ${c.contour}`,
       `scale ${lay.scale.toFixed(4)} mm/unit`,

@@ -58,6 +58,9 @@
         ],
         "image/webp": [
           ".webp"
+        ],
+        "image/svg+xml": [
+          ".svg"
         ]
       }
     }
